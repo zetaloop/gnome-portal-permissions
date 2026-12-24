@@ -1,0 +1,185 @@
+--- a/panels/privacy/cc-privacy-panel.blp
++++ b/panels/privacy/cc-privacy-panel.blp
+@@ -19,6 +19,15 @@
+           show-arrow: true;
+           action-name: "navigation.push";
+           action-target: "'screenlock'";
++        }
++
++        $CcListRow sharing_row {
++          title: _("Sharing &amp; _Remote Control");
++          subtitle: _("Screen, input and clipboard permissions");
++          icon-name: "org.gnome.Settings-remote-desktop-symbolic";
++          show-arrow: true;
++          activatable: true;
++          activated => $on_sharing_row_activated(template);
+         }
+ 
+         $CcListRow location_row {
+@@ -90,6 +99,47 @@
+   $CcScreenPage {}
+ 
+   [subpage]
++  Adw.NavigationPage sharing_page {
++    tag: "portal-permissions";
++    title: _("Sharing & Remote Control");
++
++    child: Adw.ToolbarView {
++      [top]
++      Adw.HeaderBar {}
++
++      content: Adw.PreferencesPage {
++        Adw.PreferencesGroup {
++          description: _("These permissions apply to all apps.");
++
++          Adw.ComboRow screen_sharing {
++            title: _("Screen Sharing");
++            subtitle: _("Use the primary display for automatic sharing");
++            model: StringList choices {
++              strings [
++                _("Always Deny"),
++                _("Ask as Needed"),
++                _("Always Allow"),
++              ]
++            };
++          }
++
++          Adw.ComboRow remote_control {
++            title: _("Remote Control");
++            subtitle: _("Allow apps to send keyboard, pointer and touch input");
++            model: choices;
++          }
++
++          Adw.ComboRow clipboard_sharing {
++            title: _("Clipboard Sharing");
++            subtitle: _("Allow remote desktop apps to access the clipboard");
++            model: choices;
++          }
++        }
++      };
++    };
++  }
++
++  [subpage]
+   $CcCameraPage {}
+ 
+   [subpage]
+--- a/panels/privacy/cc-privacy-panel.c
++++ b/panels/privacy/cc-privacy-panel.c
+@@ -39,6 +39,11 @@
+ 
+     CcListRow *bolt_row;
+     CcListRow *location_row;
++    CcListRow *sharing_row;
++    AdwNavigationPage *sharing_page;
++    AdwComboRow *screen_sharing;
++    AdwComboRow *remote_control;
++    AdwComboRow *clipboard_sharing;
+ };
+ 
+ CC_PANEL_REGISTER (CcPrivacyPanel, cc_privacy_panel)
+@@ -66,6 +71,12 @@
+ }
+ 
+ static void
++on_sharing_row_activated (CcPrivacyPanel *self)
++{
++    cc_panel_push_subpage (CC_PANEL (self), self->sharing_page);
++}
++
++static void
+ cc_privacy_panel_class_init (CcPrivacyPanelClass *klass)
+ {
+     CcPanelClass *panel_class = CC_PANEL_CLASS (klass);
+@@ -77,6 +88,13 @@
+ 
+     gtk_widget_class_bind_template_child (widget_class, CcPrivacyPanel, bolt_row);
+     gtk_widget_class_bind_template_child (widget_class, CcPrivacyPanel, location_row);
++    gtk_widget_class_bind_template_child (widget_class, CcPrivacyPanel, sharing_row);
++    gtk_widget_class_bind_template_child (widget_class, CcPrivacyPanel, sharing_page);
++    gtk_widget_class_bind_template_child (widget_class, CcPrivacyPanel, screen_sharing);
++    gtk_widget_class_bind_template_child (widget_class, CcPrivacyPanel, remote_control);
++    gtk_widget_class_bind_template_child (widget_class, CcPrivacyPanel, clipboard_sharing);
++
++    gtk_widget_class_bind_template_callback (widget_class, on_sharing_row_activated);
+ 
+     g_type_ensure (CC_TYPE_CAMERA_PAGE);
+     g_type_ensure (CC_TYPE_DIAGNOSTICS_PAGE);
+@@ -92,6 +110,16 @@
+     g_resources_register (cc_privacy_get_resource ());
+ 
+     gtk_widget_init_template (GTK_WIDGET (self));
++
++    g_autoptr (GSettingsSchema) schema = g_settings_schema_source_lookup (g_settings_schema_source_get_default (), "org.gnome.portal.sharing", TRUE);
++    gtk_widget_set_visible (GTK_WIDGET (self->sharing_row), schema != NULL);
++    if (schema != NULL) {
++        g_autoptr (GSettings) settings = g_settings_new_full (schema, NULL, NULL);
++
++        g_settings_bind (settings, "screen-sharing", self->screen_sharing, "selected", G_SETTINGS_BIND_DEFAULT);
++        g_settings_bind (settings, "remote-control", self->remote_control, "selected", G_SETTINGS_BIND_DEFAULT);
++        g_settings_bind (settings, "clipboard-sharing", self->clipboard_sharing, "selected", G_SETTINGS_BIND_DEFAULT);
++    }
+ 
+ #ifdef BUILD_THUNDERBOLT
+     CcBoltPage *bolt_page = cc_bolt_page_new ();
+--- a/po/zh_CN.po
++++ b/po/zh_CN.po
+@@ -5903,6 +5903,58 @@
+ msgid "Privacy & Security"
+ msgstr "隐私与安全"
+ 
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Sharing &amp; _Remote Control"
++msgstr "共享与远程控制(_R)"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Sharing & Remote Control"
++msgstr "共享与远程控制"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Screen, input and clipboard permissions"
++msgstr "屏幕、输入与剪贴板权限"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "These permissions apply to all apps."
++msgstr "以下权限适用于所有应用。"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Screen Sharing"
++msgstr "屏幕共享"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Use the primary display for automatic sharing"
++msgstr "自动共享时使用主显示器"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Always Deny"
++msgstr "始终拒绝"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Ask as Needed"
++msgstr "按需授权"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Always Allow"
++msgstr "始终允许"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Remote Control"
++msgstr "远程控制"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Allow apps to send keyboard, pointer and touch input"
++msgstr "允许应用模拟键盘、鼠标和触摸操作"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Clipboard Sharing"
++msgstr "剪贴板共享"
++
++#: panels/privacy/cc-privacy-panel.blp
++msgid "Allow remote desktop apps to access the clipboard"
++msgstr "允许远程桌面应用访问剪贴板"
++
+ #: panels/privacy/cc-privacy-panel.blp:16
+ msgid "_Screen Lock"
+ msgstr "锁屏(_S)"

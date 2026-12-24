@@ -1,0 +1,216 @@
+--- a/src/xdg-desktop-portal-gnome.gschema.xml
++++ b/src/xdg-desktop-portal-gnome.gschema.xml
+@@ -7,4 +7,19 @@
+       <default>""</default>
+     </key>
+   </schema>
++  <schema id="org.gnome.portal.sharing" path="/org/gnome/portal/sharing/">
++    <!-- 0: deny, 1: ask as needed, 2: allow -->
++    <key name="screen-sharing" type="u">
++      <range min="0" max="2"/>
++      <default>1</default>
++    </key>
++    <key name="remote-control" type="u">
++      <range min="0" max="2"/>
++      <default>1</default>
++    </key>
++    <key name="clipboard-sharing" type="u">
++      <range min="0" max="2"/>
++      <default>1</default>
++    </key>
++  </schema>
+ </schemalist>
+--- a/src/screencast.h
++++ b/src/screencast.h
+@@ -74,6 +74,15 @@
+ 
+ #define SCREEN_CAST_STREAMS_VARIANT_TYPE "a(uuv)"
+ 
++typedef enum
++{
++  SHARING_DENY,
++  SHARING_ASK,
++  SHARING_ALLOW,
++} SharingPolicy;
++
++GPtrArray * screen_cast_select_primary (const ScreenCastSelection *selection);
++
+ gboolean screen_cast_init (GDBusConnection *connection,
+                            GError **error);
+ 
+--- a/src/screencast.c
++++ b/src/screencast.c
+@@ -417,6 +417,37 @@
+   return dialog_handle;
+ }
+ 
++GPtrArray *
++screen_cast_select_primary (const ScreenCastSelection *selection)
++{
++  g_autoptr(DisplayStateTracker) tracker = NULL;
++  GList *l;
++
++  if (!selection->source_types.monitor)
++    return NULL;
++
++  tracker = display_state_tracker_get ();
++  for (l = display_state_tracker_get_logical_monitors (tracker); l; l = l->next)
++    {
++      LogicalMonitor *logical = l->data;
++      ScreenCastStreamInfo *info;
++      GPtrArray *streams;
++
++      if (!logical_monitor_is_primary (logical))
++        continue;
++
++      info = g_new0 (ScreenCastStreamInfo, 1);
++      info->type = SCREEN_CAST_SOURCE_TYPE_MONITOR;
++      info->id = 1;
++      info->data.monitor = monitor_dup (logical_monitor_get_monitors (logical)->data);
++      streams = g_ptr_array_new_with_free_func ((GDestroyNotify) screen_cast_stream_info_free);
++      g_ptr_array_add (streams, info);
++      return streams;
++    }
++
++  return NULL;
++}
++
+ static Monitor *
+ find_monitor_by_string (const char *monitor_string)
+ {
+@@ -666,9 +697,39 @@
+ 
+   screen_cast_session->start_invocation = invocation;
+ 
++  g_autoptr(GSettings) settings = g_settings_new ("org.gnome.portal.sharing");
++  SharingPolicy policy = g_settings_get_uint (settings, "screen-sharing");
++
++  if (policy == SHARING_DENY)
++    {
++      cancel_start_session (screen_cast_session, 1);
++      request_unexport (request);
++      return TRUE;
++    }
++
+   if (!restore_stream_from_data (screen_cast_session))
+     {
+       ScreenCastDialogHandle *dialog_handle;
++
++      if (policy == SHARING_ALLOW)
++        {
++          g_autoptr(GPtrArray) streams = screen_cast_select_primary (&screen_cast_session->select);
++
++          if (streams)
++            {
++              g_autoptr(GError) error = NULL;
++
++              /* A policy decision is not a saved user selection. */
++              screen_cast_session->persist_mode = SCREEN_CAST_PERSIST_MODE_NONE;
++              if (!start_session (screen_cast_session, streams, &error))
++                {
++                  g_warning ("Failed to start session: %s", error->message);
++                  cancel_start_session (screen_cast_session, 2);
++                }
++              request_unexport (request);
++              return TRUE;
++            }
++        }
+ 
+       dialog_handle = create_screen_cast_dialog (screen_cast_session,
+                                                  invocation,
+--- a/src/remotedesktop.c
++++ b/src/remotedesktop.c
+@@ -729,6 +729,16 @@
+   streams = restore_screen_cast_streams (screen_cast_streams_iter,
+                                          &remote_desktop_session->select.screen_cast);
+ 
++  if (remote_desktop_session->select.screen_cast_enable && !streams)
++    return FALSE;
++  if (!remote_desktop_session->select.screen_cast_enable)
++    g_clear_pointer (&streams, g_ptr_array_unref);
++
++  restored_device_types &= remote_desktop_session->select.device_types;
++  clipboard_enabled &= remote_desktop_session->clipboard.clipboard_requested;
++  if (!streams && !restored_device_types)
++    return FALSE;
++
+   remote_desktop_session->restored.creation_time = creation_time;
+ 
+   if (!start_session (remote_desktop_session,
+@@ -741,6 +751,54 @@
+       return FALSE;
+     }
+ 
++  return TRUE;
++}
++
++static gboolean
++apply_sharing_policy (RemoteDesktopSession *session)
++{
++  g_autoptr(GSettings) settings = g_settings_new ("org.gnome.portal.sharing");
++  SharingPolicy screen = g_settings_get_uint (settings, "screen-sharing");
++  SharingPolicy control = g_settings_get_uint (settings, "remote-control");
++  SharingPolicy clipboard = g_settings_get_uint (settings, "clipboard-sharing");
++  g_autoptr(GPtrArray) streams = NULL;
++  g_autoptr(GError) error = NULL;
++
++  if (screen == SHARING_DENY)
++    session->select.screen_cast_enable = FALSE;
++  if (control == SHARING_DENY)
++    session->select.device_types = REMOTE_DESKTOP_DEVICE_TYPE_NONE;
++  if (clipboard == SHARING_DENY)
++    session->clipboard.clipboard_requested = FALSE;
++
++  if (!session->select.screen_cast_enable && !session->select.device_types)
++    {
++      cancel_start_session (session, 1);
++      return TRUE;
++    }
++
++  if (restore_from_data (session))
++    return TRUE;
++
++  if ((session->select.device_types && control == SHARING_ASK) ||
++      (session->clipboard.clipboard_requested && clipboard == SHARING_ASK))
++    return FALSE;
++
++  if (session->select.screen_cast_enable)
++    {
++      if (screen == SHARING_ASK)
++        return FALSE;
++      streams = screen_cast_select_primary (&session->select.screen_cast);
++      if (!streams)
++        return FALSE;
++    }
++
++  if (!start_session (session, session->select.device_types, streams,
++                      session->clipboard.clipboard_requested, FALSE, &error))
++    {
++      g_warning ("Failed to start session: %s", error->message);
++      cancel_start_session (session, 2);
++    }
+   return TRUE;
+ }
+ 
+@@ -779,7 +837,9 @@
+ 
+   remote_desktop_session->start_invocation = invocation;
+ 
+-  if (!restore_from_data (remote_desktop_session))
++  if (apply_sharing_policy (remote_desktop_session))
++    request_unexport (request);
++  else
+     {
+       RemoteDesktopDialogHandle *dialog_handle;
+ 
+--- a/src/remotedesktopdialog.c
++++ b/src/remotedesktopdialog.c
+@@ -158,6 +158,8 @@
+ 
+   dialog = g_object_new (REMOTE_DESKTOP_TYPE_DIALOG, NULL);
+   dialog->device_types = device_types;
++  gtk_widget_set_visible (GTK_WIDGET (dialog->allow_remote_interaction_switch),
++                          device_types != REMOTE_DESKTOP_DEVICE_TYPE_NONE);
+   if (screen_cast_select)
+     {
+       dialog->screen_cast_enable = TRUE;
