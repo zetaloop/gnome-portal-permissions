@@ -120,7 +120,49 @@
                                                   invocation,
 --- a/src/remotedesktop.c
 +++ b/src/remotedesktop.c
-@@ -729,6 +729,16 @@
+@@ -507,11 +507,25 @@
+   g_variant_builder_add (&impl_builder, "x", creation_time);
+   g_variant_builder_add (&impl_builder, "x", last_used_time);
+
+-  g_variant_builder_add (&impl_builder, "u",
+-                         remote_desktop_session->shared.device_types);
+-  g_variant_builder_add (&impl_builder, "b",
+-                         remote_desktop_session->clipboard.clipboard_enabled);
+-  serialize_screen_cast_streams_as_restore_data (streams, &impl_builder);
++  if (remote_desktop_session->restored.creation_time != -1)
++    {
++      GVariant *data = remote_desktop_session->restored.data;
++
++      /* Keep the original choices after the two timestamps, independent of policy. */
++      for (gsize i = 2; i < g_variant_n_children (data); i++)
++        {
++          g_autoptr(GVariant) value = g_variant_get_child_value (data, i);
++          g_variant_builder_add_value (&impl_builder, value);
++        }
++    }
++  else
++    {
++      g_variant_builder_add (&impl_builder, "u",
++                             remote_desktop_session->shared.device_types);
++      g_variant_builder_add (&impl_builder, "b",
++                             remote_desktop_session->clipboard.clipboard_enabled);
++      serialize_screen_cast_streams_as_restore_data (streams, &impl_builder);
++    }
+
+   g_variant_builder_init (&restore_data_builder, G_VARIANT_TYPE ("(suv)"));
+   g_variant_builder_add (&restore_data_builder, "s", "GNOME");
+@@ -698,7 +712,9 @@
+ }
+
+ static gboolean
+-restore_from_data (RemoteDesktopSession *remote_desktop_session)
++restore_from_data (RemoteDesktopSession *remote_desktop_session,
++                   SharingPolicy         control,
++                   SharingPolicy         clipboard)
+ {
+   g_autoptr(GPtrArray) streams = NULL;
+   g_autoptr(GError) error = NULL;
+@@ -729,6 +745,20 @@
    streams = restore_screen_cast_streams (screen_cast_streams_iter,
                                           &remote_desktop_session->select.screen_cast);
  
@@ -129,15 +171,23 @@
 +  if (!remote_desktop_session->select.screen_cast_enable)
 +    g_clear_pointer (&streams, g_ptr_array_unref);
 +
-+  restored_device_types &= remote_desktop_session->select.device_types;
-+  clipboard_enabled &= remote_desktop_session->clipboard.clipboard_requested;
++  if (control == SHARING_ALLOW)
++    restored_device_types = remote_desktop_session->select.device_types;
++  else
++    restored_device_types &= remote_desktop_session->select.device_types;
++  clipboard_enabled = remote_desktop_session->clipboard.clipboard_requested &&
++                      (clipboard == SHARING_ALLOW || clipboard_enabled);
 +  if (!streams && !restored_device_types)
 +    return FALSE;
 +
    remote_desktop_session->restored.creation_time = creation_time;
  
    if (!start_session (remote_desktop_session,
-@@ -741,6 +751,54 @@
+@@ -738,9 +768,58 @@
+                       &error))
+     {
+       g_warning ("Error restoring stream from session: %s", error->message);
++      remote_desktop_session->restored.creation_time = -1;
        return FALSE;
      }
  
@@ -167,7 +217,7 @@
 +      return TRUE;
 +    }
 +
-+  if (restore_from_data (session))
++  if (restore_from_data (session, control, clipboard))
 +    return TRUE;
 +
 +  if ((session->select.device_types && control == SHARING_ASK) ||
@@ -192,7 +242,7 @@
    return TRUE;
  }
  
-@@ -779,7 +837,9 @@
+@@ -779,7 +858,9 @@
  
    remote_desktop_session->start_invocation = invocation;
  
